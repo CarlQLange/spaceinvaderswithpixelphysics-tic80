@@ -1,8 +1,341 @@
+# Constants
+SCREEN_W = 240
+SCREEN_H = 136
+GROUND_Y = 130
+GRAVITY = 0.12
+BOUNCE = 0.6
+FRICTION = 0.98
+MAX_DEBRIS = 400
+PX = 2
+ARMOR_THRESHOLD = 0.5
+
+SHIELD_ACTIVE_TIME = 120
+SHIELD_COOLDOWN_TIME = 300
+
+INTERMISSION_TIME = 180  # 3 seconds
+DEATH_SLOWMO_TIME = 480  # 8 seconds
+
+# Invader shape
+INVADER_PIXELS = [
+  {dx: 0, dy: 0, weak: false}, {dx: 3, dy: 0, weak: false}
+  {dx: 1, dy: 1, weak: true}, {dx: 2, dy: 1, weak: true}
+  {dx: 0, dy: 2, weak: false}, {dx: 1, dy: 2, weak: false}
+  {dx: 2, dy: 2, weak: false}, {dx: 3, dy: 2, weak: false}
+  {dx: 0, dy: 3, weak: false}, {dx: 3, dy: 3, weak: false}
+]
+
+# Player ship shape
+PLAYER_PIXELS = [
+  {dx: 1.5, dy: 0}
+  {dx: 0.5, dy: 1}, {dx: 1.5, dy: 1}, {dx: 2.5, dy: 1}
+  {dx: 0, dy: 2}, {dx: 1, dy: 2}, {dx: 2, dy: 2}, {dx: 3, dy: 2}
+]
+
 # Game state
 game =
-  state: "menu"  # menu, playing, paused, gameover
+  state: "menu"
   score: 0
   timer: 0
+  wave: 1
+  state-timer: 0  # Timer for intermission/death states
+
+# Player
+player =
+  x: 116
+  y: 118
+  charge: 0
+  charging: false
+  max-charge: 45
+  pixels: []
+
+# Shield
+shield =
+  state: "ready"
+  timer: 0
+
+# Invaders
+invaders = []
+invader-dir = 1
+invader-speed = 0.2
+invader-drop = 0
+
+bullets = []
+debris = []
+ground = []
+
+init-ground = ->
+  ground := [0 for i from 0 to SCREEN_W]
+
+reset-player-pixels = ->
+  player.pixels = [{dx: p.dx, dy: p.dy, alive: true} for p in PLAYER_PIXELS]
+
+reset-shield = ->
+  shield.state = "ready"
+  shield.timer = 0
+
+activate-shield = ->
+  if shield.state == "ready"
+    shield.state = "active"
+    shield.timer = SHIELD_ACTIVE_TIME
+
+update-shield = ->
+  if shield.state == "active"
+    shield.timer -= 1
+    if shield.timer <= 0
+      shield.state = "cooldown"
+      shield.timer = SHIELD_COOLDOWN_TIME
+  else if shield.state == "cooldown"
+    shield.timer -= 1
+    if shield.timer <= 0
+      shield.state = "ready"
+
+shield-up = ->
+  shield.state == "ready" or shield.state == "active"
+
+make-invader = (x, y, color) ->
+  pixels = [{dx: p.dx, dy: p.dy, weak: p.weak, alive: true} for p in INVADER_PIXELS]
+  {x, y, pixels, color, alive: true}
+
+spawn-invaders = ->
+  invaders := []
+  invader-dir := 1
+  invader-speed := 0.2 + game.wave * 0.05
+  for row from 0 to 2
+    for col from 0 to 4
+      color = 2 + row
+      invaders.push make-invader 30 + col * 38, 15 + row * 18, color
+
+reset-game = ->
+  game.score = 0
+  game.timer = 0
+  game.wave = 1
+  game.state-timer = 0
+  player.x = 116
+  player.charge = 0
+  player.charging = false
+  reset-player-pixels!
+  reset-shield!
+  bullets := []
+  debris := []
+  init-ground!
+  spawn-invaders!
+
+spawn-pixel-debris = (x, y, color) ->
+  if debris.length < MAX_DEBRIS
+    vx = (Math.random! - 0.5) * 2.5
+    vy = (Math.random! - 0.5) * 2 - 0.5
+    debris.push {x, y, vx, vy, color, size: PX, active: true}
+
+explode-invader = (inv) ->
+  for pix in inv.pixels when pix.alive
+    px = inv.x + pix.dx * PX
+    py = inv.y + pix.dy * PX
+    spawn-pixel-debris px, py, inv.color
+    pix.alive = false
+  inv.alive = false
+  game.score += 100
+
+fire-bullet = ->
+  power = player.charge / player.max-charge
+  speed = 1.5 + power * 3.5
+  bullets.push do
+    x: player.x + 3
+    y: player.y - 2
+    vx: 0
+    vy: -speed
+    power: Math.max 0.3, power
+    penetration: Math.floor power * 3 + 1
+    active: true
+  player.charge = 0
+  player.charging = false
+
+update-player = ->
+  if btn 2
+    player.x = Math.max 0, player.x - 2
+  if btn 3
+    player.x = Math.min SCREEN_W - 8, player.x + 2
+  if btn 4
+    player.charging = true
+    player.charge = Math.min player.max-charge, player.charge + 1
+  else if player.charging
+    fire-bullet!
+
+update-invaders = ->
+  hit-edge = false
+  for inv in invaders when inv.alive
+    if invader-dir > 0 and inv.x >= SCREEN_W - 16 then hit-edge = true
+    if invader-dir < 0 and inv.x <= 8 then hit-edge = true
+
+  if hit-edge
+    invader-dir := -invader-dir
+    invader-drop := 6
+
+  for inv in invaders when inv.alive
+    inv.x += invader-speed * invader-dir
+    if invader-drop > 0 then inv.y += 1
+
+  if invader-drop > 0
+    invader-drop := invader-drop - 1
+
+  for inv in invaders when inv.alive
+    if inv.y >= player.y - 8
+      start-death!
+
+bounce-bullet = (bullet) ->
+  bullet.vy = -bullet.vy * 0.6
+  bullet.vx += (Math.random! - 0.5) * 0.5
+  bullet.power *= 0.7
+
+reflect-bullet-shield = (bullet, hit-x) ->
+  ship-center = player.x + 4
+  offset = hit-x - ship-center
+  angle-factor = offset / 8
+  bullet.vx = angle-factor * 3 + (Math.random! - 0.5) * 0.5
+  bullet.vy = -Math.abs(bullet.vy) * 0.8
+  bullet.power *= 0.8
+
+update-bullets = ->
+  for bullet in bullets when bullet.active
+    bullet-gravity = GRAVITY * (1.2 - bullet.power)
+    bullet.vy += bullet-gravity
+    bullet.x += bullet.vx
+    bullet.y += bullet.vy
+
+    if bullet.y > GROUND_Y or bullet.x < 0 or bullet.x > SCREEN_W
+      bullet.active = false
+
+    bx = bullet.x
+    by = bullet.y
+    for inv in invaders when inv.alive and bullet.active
+      for pix in inv.pixels when pix.alive and bullet.active
+        px = inv.x + pix.dx * PX
+        py = inv.y + pix.dy * PX
+        if bx + PX > px and bx < px + PX
+          if by + PX > py and by < py + PX
+            if pix.weak
+              explode-invader inv
+            else if bullet.power < ARMOR_THRESHOLD
+              bounce-bullet bullet
+            else
+              pix.alive = false
+              spawn-pixel-debris px, py, inv.color
+              bullet.penetration -= 1
+              if bullet.penetration <= 0 then bullet.active = false
+              alive-pixels = [p for p in inv.pixels when p.alive]
+              if alive-pixels.length == 0
+                inv.alive = false
+                game.score += 100
+
+    # Player/shield collision (falling bullets only)
+    ship-left = player.x - 2
+    ship-right = player.x + 10
+    ship-top = player.y - 4
+    ship-bottom = player.y + 8
+
+    if bx + PX > ship-left and bx < ship-right
+      if by + PX > ship-top and by < ship-bottom
+        if shield-up! and bullet.vy > 0
+          activate-shield!
+          reflect-bullet-shield bullet, bx
+        else if not shield-up!
+          for pix in player.pixels when pix.alive and bullet.active
+            px = player.x + pix.dx * PX
+            py = player.y + pix.dy * PX
+            if bx + PX > px and bx < px + PX
+              if by + PX > py and by < py + PX
+                pix.alive = false
+                spawn-pixel-debris px, py, 6
+                bullet.active = false
+
+update-debris = ->
+  for d in debris when d.active
+    d.vy += GRAVITY
+    d.vx *= FRICTION
+    d.x += d.vx
+    d.y += d.vy
+
+    if d.x < 0
+      d.x = 0
+      d.vx = -d.vx * BOUNCE
+    if d.x >= SCREEN_W - d.size
+      d.x = SCREEN_W - d.size
+      d.vx = -d.vx * BOUNCE
+
+    for inv in invaders when inv.alive
+      for pix in inv.pixels when pix.alive
+        px = inv.x + pix.dx * PX
+        py = inv.y + pix.dy * PX
+        if d.x + d.size > px and d.x < px + PX
+          if d.y + d.size > py and d.y < py + PX
+            d.active = false
+            if pix.weak
+              explode-invader inv
+            else
+              pix.alive = false
+              spawn-pixel-debris px, py, inv.color
+              alive-pixels = [p for p in inv.pixels when p.alive]
+              if alive-pixels.length == 0
+                inv.alive = false
+                game.score += 100
+
+    if d.active
+      gx = Math.floor d.x
+      gx = Math.max 0, Math.min SCREEN_W - 1, gx
+      ground-level = GROUND_Y - ground[gx] - d.size
+      if d.y >= ground-level
+        if Math.abs(d.vy) < 0.5 and Math.abs(d.vx) < 0.1
+          d.active = false
+          for i from 0 to d.size - 1
+            gxi = Math.min SCREEN_W - 1, gx + i
+            ground[gxi] = ground[gxi] + d.size
+        else
+          d.y = ground-level
+          d.vy = -d.vy * BOUNCE
+          d.vx *= 0.8
+
+check-debris-player = ->
+  for d in debris when d.active
+    ship-left = player.x - 2
+    ship-right = player.x + 10
+    ship-top = player.y - 4
+    ship-bottom = player.y + 8
+
+    if d.x + d.size > ship-left and d.x < ship-right
+      if d.y + d.size > ship-top and d.y < ship-bottom
+        if shield-up!
+          activate-shield!
+          d.active = false
+        else
+          for pix in player.pixels when pix.alive
+            px = player.x + pix.dx * PX
+            py = player.y + pix.dy * PX
+            if d.x + d.size > px and d.x < px + PX
+              if d.y + d.size > py and d.y < py + PX
+                d.active = false
+                pix.alive = false
+                spawn-pixel-debris px, py, 6
+
+  if not shield-up!
+    alive-pixels = [p for p in player.pixels when p.alive]
+    if alive-pixels.length == 0
+      start-death!
+
+start-death = ->
+  game.state = "dying"
+  game.state-timer = DEATH_SLOWMO_TIME
+
+check-wave = ->
+  alive-count = [inv for inv in invaders when inv.alive].length
+  if alive-count == 0
+    game.state = "intermission"
+    game.state-timer = INTERMISSION_TIME
+
+start-next-wave = ->
+  game.wave += 1
+  spawn-invaders!
+  reset-player-pixels!
+  reset-shield!
+  game.state = "playing"
 
 # Main loop
 export TIC = ->
@@ -12,57 +345,193 @@ export TIC = ->
   | "menu" =>
     update-menu!
     draw-menu!
-
   | "playing" =>
     update-game!
     draw-game!
-
   | "paused" =>
     draw-game!
     draw-pause!
-
+  | "intermission" =>
+    update-intermission!
+    draw-intermission!
+  | "dying" =>
+    update-dying!
+    draw-dying!
   | "gameover" =>
     update-gameover!
     draw-gameover!
 
-# Menu state
 update-menu = ->
-  if btnp 4  # A button
+  if btnp 4
     game.state = "playing"
-    game.score = 0
-    game.timer = 0
+    reset-game!
 
 draw-menu = ->
   cls 0
-  print "Spaceinvaderswithpixelphysics", 80, 60, 12
-  print "Press A to start", 70, 75, 15
+  print "PIXEL INVADERS", 75, 50, 12
+  print "A to start", 90, 80, 6
 
-# Game state
 update-game = ->
-  # TODO: Game logic here
-  if btnp 6  # X button (pause)
-    game.state = "paused"
+  update-player!
+  update-shield!
+  update-invaders!
+  update-bullets!
+  update-debris!
+  check-debris-player!
+  check-wave!
+  if btnp 6 then game.state = "paused"
+
+update-intermission = ->
+  game.state-timer -= 1
+  update-debris!  # Let debris settle
+  if game.state-timer <= 0
+    start-next-wave!
+
+draw-intermission = ->
+  draw-game-world!
+  # Overlay
+  rect 70, 55, 100, 26, 0
+  rectb 70, 55, 100, 26, 12
+  print "WAVE #{game.wave} CLEAR", 80, 62, 12
+  print "Next wave...", 88, 72, 6
+
+update-dying = ->
+  game.state-timer -= 1
+  # Slow-mo: only update physics every 8 frames
+  if game.timer % 8 == 0
+    update-debris!
+    update-bullets!
+  if game.state-timer <= 0
+    game.state = "gameover"
+
+draw-dying = ->
+  draw-game-world!
+  # Show GAME OVER immediately
+  print "GAME OVER", 90, 60, 2
+  # Fade effect - draw translucent overlay that gets darker
+  progress = 1 - (game.state-timer / DEATH_SLOWMO_TIME)
+  if progress > 0.7
+    # Darken edges
+    for i from 0 to 10
+      if Math.random! < progress - 0.5
+        rect 0, i * 14, SCREEN_W, 2, 0
+        rect 0, SCREEN_H - i * 14, SCREEN_W, 2, 0
 
 draw-game = ->
+  draw-game-world!
+  draw-hud!
+
+draw-game-world = ->
   cls 0
-  # TODO: Game rendering here
-  print "Playing...", 10, 10, 15
-  print "Score: #{game.score}", 10, 20, 12
 
-# Pause state
+  # Ground
+  line 0, GROUND_Y, SCREEN_W, GROUND_Y, 1
+
+  # Debris pile
+  for x from 0 to SCREEN_W - 1
+    h = ground[x]
+    if h > 0 then rect x, GROUND_Y - h, 1, h, 8
+
+  # Active debris
+  for d in debris when d.active
+    rect Math.floor(d.x), Math.floor(d.y), d.size, d.size, d.color
+
+  # Invaders
+  for inv in invaders when inv.alive
+    for pix in inv.pixels when pix.alive
+      px = inv.x + pix.dx * PX
+      py = inv.y + pix.dy * PX
+      c = if pix.weak then inv.color + 8 else inv.color
+      rect px, py, PX, PX, c
+
+  # Bullets
+  for bullet in bullets when bullet.active
+    if bullet.y < 0
+      bx = Math.floor bullet.x
+      dist = Math.min 100, Math.abs bullet.y
+      size = Math.max 1, Math.floor 6 - (dist / 100) * 5
+      col = if dist < 30 then 12 else 13
+      if bullet.vy > 0
+        tri bx - size, 0, bx + PX + size, 0, bx + 1, size * 2, col
+      else
+        trib bx - size, 0, bx + PX + size, 0, bx + 1, size * 2, col
+    else
+      rect bullet.x, bullet.y, PX, PX, 12
+
+  # Shield
+  draw-shield!
+
+  # Player ship
+  for pix in player.pixels when pix.alive
+    px = player.x + pix.dx * PX
+    py = player.y + pix.dy * PX
+    rect px, py, PX, PX, 11
+
+  # Charge meter (only when charging)
+  if player.charging
+    meter-w = Math.floor (player.charge / player.max-charge) * 16
+    rect player.x - 4, player.y + 8, 16, 2, 1
+    rect player.x - 4, player.y + 8, meter-w, 2, 12
+
+draw-hud = ->
+  # Minimal HUD - score top left, small shield bar top right
+  print "#{game.score}", 2, 2, 15
+
+  # Wave indicator - small
+  print "W#{game.wave}", 110, 2, 6
+
+  # Shield bar only (no text)
+  bar-x = 200
+  bar-y = 2
+  bar-w = 36
+  bar-h = 3
+
+  if shield.state == "ready"
+    rect bar-x, bar-y, bar-w, bar-h, 9
+  else if shield.state == "active"
+    progress = shield.timer / SHIELD_ACTIVE_TIME
+    rect bar-x, bar-y, bar-w, bar-h, 1
+    rect bar-x, bar-y, Math.floor(bar-w * progress), bar-h, 10
+  else
+    progress = 1 - (shield.timer / SHIELD_COOLDOWN_TIME)
+    rect bar-x, bar-y, bar-w, bar-h, 1
+    rect bar-x, bar-y, Math.floor(bar-w * progress), bar-h, 2
+
+draw-shield = ->
+  cx = player.x + 4
+  cy = player.y + 2
+
+  if shield.state == "ready"
+    pulse = Math.sin(game.timer * 0.1) * 0.5 + 0.5
+    if pulse > 0.3 then ellib cx, cy, 8, 6, 9
+  else if shield.state == "active"
+    pulse = Math.sin(game.timer * 0.3) * 0.5 + 0.5
+    ellib cx, cy, 10, 7, 13
+    if pulse > 0.2
+      elli cx, cy, 8, 6, 10
+    else
+      elli cx, cy, 8, 6, 9
+    if game.timer % 4 < 2
+      pix cx - 6 + (game.timer % 12), cy - 4, 12
+      pix cx + 4 - (game.timer % 10), cy + 3, 12
+  else if shield.state == "cooldown"
+    progress = 1 - (shield.timer / SHIELD_COOLDOWN_TIME)
+    if progress > 0.8 and game.timer % 10 < 5
+      ellib cx, cy, 8, 6, 1
+    else if game.timer % 30 < 3
+      ellib cx, cy, 6, 5, 1
+
 draw-pause = ->
-  print "PAUSED", 100, 60, 15
-  print "Press X to resume", 70, 75, 13
-  if btnp 6
-    game.state = "playing"
+  rect 90, 58, 60, 20, 0
+  rectb 90, 58, 60, 20, 15
+  print "PAUSED", 102, 65, 15
+  if btnp 6 then game.state = "playing"
 
-# Game over state
 update-gameover = ->
-  if btnp 4  # A button
-    game.state = "menu"
+  if btnp 4 then game.state = "menu"
 
 draw-gameover = ->
   cls 0
-  print "GAME OVER", 90, 60, 2
-  print "Score: #{game.score}", 85, 75, 12
-  print "Press A for menu", 70, 90, 15
+  print "GAME OVER", 90, 50, 2
+  print "#{game.score}", 108, 70, 12
+  print "A to retry", 90, 100, 6
