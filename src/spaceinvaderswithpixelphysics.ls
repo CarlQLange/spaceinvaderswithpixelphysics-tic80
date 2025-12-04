@@ -1,3 +1,6 @@
+# Feature flags
+CARDS_ENABLED = false
+
 # Constants
 SCREEN_W = 240
 SCREEN_H = 136
@@ -13,7 +16,43 @@ SHIELD_ACTIVE_TIME = 120
 SHIELD_COOLDOWN_TIME = 300
 
 INTERMISSION_TIME = 180  # 3 seconds
-DEATH_SLOWMO_TIME = 480  # 8 seconds
+DEATH_SLOWMO_TIME = 336  # ~5.5 seconds
+
+# Card definitions with rarities
+# Rarities: common (gray), uncommon (green), rare (blue), epic (purple)
+CARDS =
+  "efficiency":
+    id: "efficiency"
+    name: "EFFICIENCY"
+    desc: "Cooldowns -33%"
+    color: 9
+    rarity: "uncommon"
+  "piercing":
+    id: "piercing"
+    name: "PIERCING"
+    desc: "Full penetration"
+    color: 12
+    rarity: "rare"
+  "wide-shot":
+    id: "wide-shot"
+    name: "WIDE SHOT"
+    desc: "3-way spread"
+    color: 11
+    rarity: "uncommon"
+  "rapid-fire":
+    id: "rapid-fire"
+    name: "RAPID FIRE"
+    desc: "2x charge speed"
+    color: 8
+    rarity: "common"
+
+CARD_LIST = ["efficiency", "piercing", "wide-shot", "rapid-fire"]
+
+RARITY_COLORS =
+  "common": 6
+  "uncommon": 11
+  "rare": 12
+  "epic": 13
 
 # Invader shape
 INVADER_PIXELS = [
@@ -53,6 +92,12 @@ shield =
   state: "ready"
   timer: 0
 
+# Card system
+deck = []  # Player's collected cards
+card-choices = []  # Current selection options
+card-selected = 0  # Currently highlighted choice
+cards-to-pick = 1  # How many cards to pick (1 for waves, 2 for start)
+
 # Invaders
 invaders = []
 invader-dir = 1
@@ -83,7 +128,7 @@ update-shield = ->
     shield.timer -= 1
     if shield.timer <= 0
       shield.state = "cooldown"
-      shield.timer = SHIELD_COOLDOWN_TIME
+      shield.timer = get-cooldown SHIELD_COOLDOWN_TIME
   else if shield.state == "cooldown"
     shield.timer -= 1
     if shield.timer <= 0
@@ -91,6 +136,39 @@ update-shield = ->
 
 shield-up = ->
   shield.state == "ready" or shield.state == "active"
+
+# Card helpers
+has-card = (card-id) ->
+  card-id in deck
+
+get-cooldown = (base-time) ->
+  if has-card "efficiency"
+    Math.floor base-time * 0.67
+  else
+    base-time
+
+get-random-cards = (count) ->
+  available = [c for c in CARD_LIST]
+  result = []
+  for i from 1 to count
+    if available.length > 0
+      idx = Math.floor Math.random! * available.length
+      result.push available[idx]
+      available.splice idx, 1
+  result
+
+init-deck = ->
+  deck := []
+
+start-initial-card-select = ->
+  deck := []
+  card-choices := get-random-cards 3
+  card-selected := 0
+  cards-to-pick := 2
+
+add-card-to-deck = (card-id) ->
+  if card-id not in deck
+    deck.push card-id
 
 make-invader = (x, y, color) ->
   pixels = [{dx: p.dx, dy: p.dy, weak: p.weak, alive: true} for p in INVADER_PIXELS]
@@ -115,13 +193,15 @@ reset-game = ->
   player.charging = false
   reset-player-pixels!
   reset-shield!
+  init-deck!
   bullets := []
   debris := []
   init-ground!
   spawn-invaders!
 
 spawn-pixel-debris = (x, y, color) ->
-  if debris.length < MAX_DEBRIS
+  active-count = [d for d in debris when d.active].length
+  if active-count < MAX_DEBRIS
     vx = (Math.random! - 0.5) * 2.5
     vy = (Math.random! - 0.5) * 2 - 0.5
     debris.push {x, y, vx, vy, color, size: PX, active: true}
@@ -138,14 +218,29 @@ explode-invader = (inv) ->
 fire-bullet = ->
   power = player.charge / player.max-charge
   speed = 1.5 + power * 3.5
-  bullets.push do
-    x: player.x + 3
-    y: player.y - 2
-    vx: 0
-    vy: -speed
-    power: Math.max 0.3, power
-    penetration: Math.floor power * 3 + 1
-    active: true
+  base-penetration = Math.floor power * 3 + 1
+
+  # Wide shot fires 3 bullets
+  if has-card "wide-shot"
+    for spread in [-0.8, 0, 0.8]
+      bullets.push do
+        x: player.x + 3
+        y: player.y - 2
+        vx: spread
+        vy: -speed
+        power: Math.max 0.3, power
+        penetration: base-penetration
+        active: true
+  else
+    bullets.push do
+      x: player.x + 3
+      y: player.y - 2
+      vx: 0
+      vy: -speed
+      power: Math.max 0.3, power
+      penetration: base-penetration
+      active: true
+
   player.charge = 0
   player.charging = false
 
@@ -154,9 +249,13 @@ update-player = ->
     player.x = Math.max 0, player.x - 2
   if btn 3
     player.x = Math.min SCREEN_W - 8, player.x + 2
+
+  # Charge speed (rapid fire doubles it)
+  charge-speed = if has-card "rapid-fire" then 2 else 1
+
   if btn 4
     player.charging = true
-    player.charge = Math.min player.max-charge, player.charge + 1
+    player.charge = Math.min player.max-charge, player.charge + charge-speed
   else if player.charging
     fire-bullet!
 
@@ -219,8 +318,10 @@ update-bullets = ->
             else
               pix.alive = false
               spawn-pixel-debris px, py, inv.color
-              bullet.penetration -= 1
-              if bullet.penetration <= 0 then bullet.active = false
+              # Piercing rounds don't lose penetration
+              if not has-card "piercing"
+                bullet.penetration -= 1
+                if bullet.penetration <= 0 then bullet.active = false
               alive-pixels = [p for p in inv.pixels when p.alive]
               if alive-pixels.length == 0
                 inv.alive = false
@@ -328,7 +429,10 @@ check-wave = ->
   alive-count = [inv for inv in invaders when inv.alive].length
   if alive-count == 0
     game.state = "intermission"
-    game.state-timer = INTERMISSION_TIME
+    if CARDS_ENABLED
+      start-card-selection!
+    else
+      game.state-timer = 120  # 2 sec pause before next wave
 
 start-next-wave = ->
   game.wave += 1
@@ -345,6 +449,9 @@ export TIC = ->
   | "menu" =>
     update-menu!
     draw-menu!
+  | "card-select" =>
+    update-card-select!
+    draw-card-select!
   | "playing" =>
     update-game!
     draw-game!
@@ -363,13 +470,79 @@ export TIC = ->
 
 update-menu = ->
   if btnp 4
-    game.state = "playing"
     reset-game!
+    if CARDS_ENABLED
+      start-initial-card-select!
+      game.state = "card-select"
+    else
+      game.state = "playing"
 
 draw-menu = ->
   cls 0
   print "PIXEL INVADERS", 75, 50, 12
   print "A to start", 90, 80, 6
+
+update-card-select = ->
+  if btnp 2  # Left
+    card-selected := Math.max 0, card-selected - 1
+  if btnp 3  # Right
+    card-selected := Math.min card-choices.length - 1, card-selected + 1
+  if btnp 4  # A to select
+    chosen = card-choices[card-selected]
+    if chosen not in deck
+      add-card-to-deck chosen
+      cards-to-pick := cards-to-pick - 1
+      if cards-to-pick <= 0
+        game.state = "playing"
+
+draw-card-select = ->
+  cls 0
+
+  print "BUILD YOUR LOADOUT", 70, 15, 12
+  print "Pick #{cards-to-pick} card#{if cards-to-pick > 1 then 's' else ''}", 95, 28, 6
+
+  # Draw card choices
+  card-w = 60
+  card-h = 50
+  total-w = card-choices.length * card-w + (card-choices.length - 1) * 10
+  start-x = (SCREEN_W - total-w) / 2
+
+  for card-id, i in card-choices
+    card = CARDS[card-id]
+    if not card then continue
+    cx = start-x + i * (card-w + 10)
+    cy = 45
+    is-selected = i == card-selected
+    is-picked = card-id in deck
+
+    # Card background
+    if is-picked
+      rect cx, cy, card-w, card-h, 1
+      rectb cx, cy, card-w, card-h, 6
+    else
+      rect cx, cy, card-w, card-h, if is-selected then 1 else 0
+      rectb cx, cy, card-w, card-h, if is-selected then card.color else 5
+
+    # Card content
+    name-color = if is-picked then 6 else card.color
+    print card.name, cx + 3, cy + 5, name-color
+    desc-color = if is-picked then 5 else (if is-selected then 15 else 6)
+    print card.desc, cx + 3, cy + 20, desc-color
+
+    # Checkmark if picked
+    if is-picked
+      print "OK", cx + card-w - 15, cy + card-h - 12, 11
+
+  # Already picked cards
+  if deck.length > 0
+    print "Selected:", 2, SCREEN_H - 20, 6
+    for card-id, i in deck
+      card = CARDS[card-id]
+      if card
+        print card.name, 2 + i * 65, SCREEN_H - 10, card.color
+
+  # Hint
+  print "<A> Select", 95, SCREEN_H - 8, 6
 
 update-game = ->
   update-player!
@@ -381,19 +554,92 @@ update-game = ->
   check-wave!
   if btnp 6 then game.state = "paused"
 
+start-card-selection = ->
+  # Get 2 cards that player doesn't have yet
+  available = [c for c in CARD_LIST when c not in deck]
+  if available.length == 0
+    # Player has all cards, skip selection
+    card-choices := []
+    game.state-timer = 60
+  else if available.length == 1
+    card-choices := [available[0]]
+  else
+    card-choices := get-random-cards-from available, 2
+  card-selected := 0
+  cards-to-pick := 1
+
+get-random-cards-from = (list, count) ->
+  available = [c for c in list]
+  result = []
+  for i from 1 to count
+    if available.length > 0
+      idx = Math.floor Math.random! * available.length
+      result.push available[idx]
+      available.splice idx, 1
+  result
+
 update-intermission = ->
-  game.state-timer -= 1
   update-debris!  # Let debris settle
-  if game.state-timer <= 0
-    start-next-wave!
+
+  if CARDS_ENABLED
+    # Card selection input
+    if card-choices.length > 0 and cards-to-pick > 0
+      if btnp 2  # Left
+        card-selected := Math.max 0, card-selected - 1
+      if btnp 3  # Right
+        card-selected := Math.min card-choices.length - 1, card-selected + 1
+      if btnp 4  # A to select
+        chosen = card-choices[card-selected]
+        if chosen not in deck
+          add-card-to-deck chosen
+          cards-to-pick := cards-to-pick - 1
+          if cards-to-pick <= 0
+            card-choices := []
+            game.state-timer = 60  # Brief pause before next wave
+    else
+      game.state-timer -= 1
+      if game.state-timer <= 0
+        start-next-wave!
+  else
+    game.state-timer -= 1
+    if game.state-timer <= 0
+      start-next-wave!
 
 draw-intermission = ->
   draw-game-world!
-  # Overlay
-  rect 70, 55, 100, 26, 0
-  rectb 70, 55, 100, 26, 12
-  print "WAVE #{game.wave} CLEAR", 80, 62, 12
-  print "Next wave...", 88, 72, 6
+
+  if CARDS_ENABLED and card-choices.length > 0 and cards-to-pick > 0
+    # Card selection UI
+    rect 30, 35, 180, 70, 0
+    rectb 30, 35, 180, 70, 12
+
+    print "WAVE #{game.wave} CLEAR", 80, 40, 12
+    print "Choose a card:", 80, 52, 6
+
+    # Draw card choices
+    for card-id, i in card-choices
+      card = CARDS[card-id]
+      if not card then continue
+      cx = 55 + i * 70
+      cy = 65
+      is-selected = i == card-selected
+
+      # Card background
+      rect cx, cy, 60, 30, if is-selected then 1 else 0
+      rectb cx, cy, 60, 30, if is-selected then card.color else 5
+
+      # Card content
+      print card.name, cx + 3, cy + 4, card.color
+      print card.desc, cx + 3, cy + 16, if is-selected then 15 else 6
+
+    # Selection hint
+    print "<A> Select", 90, 95, 6
+  else
+    # Waiting to start
+    rect 70, 55, 100, 26, 0
+    rectb 70, 55, 100, 26, 12
+    print "WAVE #{game.wave} CLEAR", 80, 62, 12
+    print "Get ready...", 88, 72, 6
 
 update-dying = ->
   game.state-timer -= 1
@@ -493,9 +739,17 @@ draw-hud = ->
     rect bar-x, bar-y, bar-w, bar-h, 1
     rect bar-x, bar-y, Math.floor(bar-w * progress), bar-h, 10
   else
-    progress = 1 - (shield.timer / SHIELD_COOLDOWN_TIME)
+    progress = 1 - (shield.timer / (get-cooldown SHIELD_COOLDOWN_TIME))
     rect bar-x, bar-y, bar-w, bar-h, 1
     rect bar-x, bar-y, Math.floor(bar-w * progress), bar-h, 2
+
+  # Deck indicators (bottom left)
+  for card-id, i in deck
+    card = CARDS[card-id]
+    if card
+      x = 2 + i * 6
+      rect x, SCREEN_H - 6, 5, 5, card.color
+      rectb x, SCREEN_H - 6, 5, 5, 15
 
 draw-shield = ->
   cx = player.x + 4
